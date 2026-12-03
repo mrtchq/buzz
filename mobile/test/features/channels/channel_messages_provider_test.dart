@@ -822,6 +822,70 @@ void main() {
     });
   }
 
+  test('a replayed deletion hides its target, whatever the order', () async {
+    final live = Completer<void>();
+    final window = Completer<List<NostrEvent>>();
+    final relaySession = _RecordingRelaySessionNotifier(
+      queryResults: [window.future],
+      liveReady: live.future,
+    );
+    final container = _buildContainer(relaySession);
+    addTearDown(container.dispose);
+    container.listen(channelMessagesProvider(_channelId), (_, _) {});
+    await relaySession.subscribed;
+
+    // Newest first, as the relay replays: the deletion before its target.
+    relaySession.emit(
+      NostrEvent(
+        id: 'delete-gap',
+        pubkey: 'alice',
+        createdAt: 21,
+        kind: EventKind.deletion,
+        tags: const [
+          ['h', _channelId],
+          ['e', 'gap'],
+        ],
+        content: '',
+        sig: 'sig',
+      ),
+    );
+    relaySession.emit(_event(id: 'gap', createdAt: 20));
+    window.complete([_event(id: 'row', createdAt: 10), _bounds()]);
+    live.complete();
+    await _pumpEventQueue();
+    final visible = formatTimeline(
+      container.read(channelMessagesProvider(_channelId)).value!,
+    ).map((message) => message.id);
+    expect(visible, ['row']);
+  });
+
+  test('a denial during the replay publishes none of it', () async {
+    final live = Completer<void>();
+    final window = Completer<List<NostrEvent>>();
+    final relaySession = _RecordingRelaySessionNotifier(
+      queryResults: [window.future],
+      liveReady: live.future,
+    );
+    final container = _buildContainer(relaySession);
+    addTearDown(container.dispose);
+    final published = <AsyncValue<List<NostrEvent>>>[];
+    container.listen(
+      channelMessagesProvider(_channelId),
+      (_, next) => published.add(next),
+    );
+    await relaySession.subscribed;
+
+    relaySession.emit(_event(id: 'gap', createdAt: 20));
+    relaySession.closeLive('restricted: not a channel member');
+    await _pumpEventQueue();
+    expect(published.last.hasError, isTrue);
+    final denied = published.length;
+    window.complete([_event(id: 'row', createdAt: 10), _bounds()]);
+    live.complete();
+    await _pumpEventQueue();
+    expect(published, hasLength(denied));
+  });
+
   test(
     'a live subscription that settles after the open is left retires',
     () async {
