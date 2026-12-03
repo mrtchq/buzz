@@ -309,7 +309,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
 
     // Not at the 500 ms fallback. A retry shows what it held, holds anew.
     void endReplay({bool retry = false}) {
-      if (!replaying || retry && !pageSettled) return;
+      if (!replaying) return;
       replaying = false;
       drainReplay();
       replaying = retry;

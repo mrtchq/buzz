@@ -960,6 +960,8 @@ void main() {
       }
       await _pumpEventQueue();
       expect(published, isEmpty, reason: 'held until EOSE');
+      // A retry before the page cannot apply the edit the page holds.
+      if (pageLate) relaySession.retry();
       relaySession.eose();
       await _pumpEventQueue();
       if (pageLate) {
