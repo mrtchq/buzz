@@ -909,61 +909,72 @@ void main() {
     },
   );
 
-  test('a replay after the handle settles is held until its EOSE', () async {
-    const scope = (communityId: 'slow-link', pubkey: 'viewer');
-    final store = SavedMessageStore(
-      root: () async => null,
-      diagnostics: const NoopDiagnosticReporter(),
-    );
-    final pageEdit = NostrEvent(
-      id: 'page-edit',
-      pubkey: 'alice',
-      createdAt: 15,
-      kind: EventKind.streamMessageEdit,
-      tags: const [
-        ['h', _channelId],
-        ['e', 'row'],
-      ],
-      content: 'edited',
-      sig: 'sig',
-    );
-    final relaySession = _RecordingRelaySessionNotifier(
-      queryResults: [
-        [_event(id: 'row', createdAt: 10), pageEdit, _bounds()],
-      ],
-    )..holdEose = true;
-    final container = ProviderContainer(
-      overrides: [
-        relaySessionProvider.overrideWith(() => relaySession),
-        savedMessageScopeProvider.overrideWithValue(scope),
-        savedMessageStoreProvider.overrideWithValue(store),
-      ],
-    );
-    addTearDown(container.dispose);
-    final published = <List<String>?>[];
-    container.listen(
-      channelMessagesProvider(_channelId),
-      (_, next) => published.add(next.value?.map((e) => e.id).toList()),
-    );
-    await relaySession.subscribed;
-    await _pumpEventQueue();
-    final page = store.capture(scope, (channelId: _channelId, rootId: ''));
-    published.clear();
+  for (final pageLate in [false, true]) {
+    test('a replay after the handle settles is held until its EOSE '
+        '(page ${pageLate ? 'after' : 'before'} it)', () async {
+      const scope = (communityId: 'slow-link', pubkey: 'viewer');
+      final store = SavedMessageStore(
+        root: () async => null,
+        diagnostics: const NoopDiagnosticReporter(),
+      );
+      final pageEdit = NostrEvent(
+        id: 'page-edit',
+        pubkey: 'alice',
+        createdAt: 15,
+        kind: EventKind.streamMessageEdit,
+        tags: const [
+          ['h', _channelId],
+          ['e', 'row'],
+        ],
+        content: 'edited',
+        sig: 'sig',
+      );
+      final window = Completer<List<NostrEvent>>();
+      final relaySession = _RecordingRelaySessionNotifier(
+        queryResults: [window.future],
+      )..holdEose = true;
+      final container = ProviderContainer(
+        overrides: [
+          relaySessionProvider.overrideWith(() => relaySession),
+          savedMessageScopeProvider.overrideWithValue(scope),
+          savedMessageStoreProvider.overrideWithValue(store),
+        ],
+      );
+      addTearDown(container.dispose);
+      final published = <List<String>?>[];
+      container.listen(
+        channelMessagesProvider(_channelId),
+        (_, next) => published.add(next.value?.map((e) => e.id).toList()),
+      );
+      await relaySession.subscribed;
+      final page = store.capture(scope, (channelId: _channelId, rootId: ''));
+      final pageRows = [_event(id: 'row', createdAt: 10), pageEdit, _bounds()];
+      if (!pageLate) window.complete(pageRows);
+      await _pumpEventQueue();
+      published.clear();
 
-    // A slow link: the handle settled at its fallback, then the replay came.
-    relaySession.emit(pageEdit);
-    for (var i = 0; i < 3; i++) {
-      relaySession.emit(_event(id: 'gap-$i', createdAt: 20 + i));
-    }
-    await _pumpEventQueue();
-    expect(published, isEmpty, reason: 'held until EOSE');
-    relaySession.eose();
-    await _pumpEventQueue();
-    expect(store.isCurrent(page), isTrue);
-    expect(published, [
-      ['row', 'page-edit', 'gap-0', 'gap-1', 'gap-2'],
-    ]);
-  });
+      // A slow link: the handle settled at its fallback, then the replay came.
+      relaySession.emit(pageEdit);
+      for (var i = 0; i < 3; i++) {
+        relaySession.emit(_event(id: 'gap-$i', createdAt: 20 + i));
+      }
+      await _pumpEventQueue();
+      expect(published, isEmpty, reason: 'held until EOSE');
+      relaySession.eose();
+      await _pumpEventQueue();
+      if (pageLate) {
+        // The page that holds the replayed edit lands after it.
+        expect(published, isEmpty, reason: 'and for the page');
+        window.complete(pageRows);
+        await _pumpEventQueue();
+      }
+      expect(store.isCurrent(page), isTrue);
+      expect(published, [
+        if (pageLate) ['row', 'page-edit'],
+        ['row', 'page-edit', 'gap-0', 'gap-1', 'gap-2'],
+      ]);
+    });
+  }
 
   test(
     'a summary delivered after EOSE is not overtaken by the replay',
