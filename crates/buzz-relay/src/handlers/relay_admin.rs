@@ -241,6 +241,7 @@ pub(crate) async fn remove_member(
     state: &Arc<AppState>,
     target_hex: &str,
     remove_as: RemoveAs,
+    actor_hex: &str,
     cause_id: &str,
 ) -> Result<RemoveResult, MemberWriteError> {
     // Both deletes are atomic and conditional, so a target promoted between a
@@ -269,7 +270,12 @@ pub(crate) async fn remove_member(
         return Ok(write.outcome);
     }
 
-    info!(target_pubkey = %target_hex, cause_id, "relay member removed");
+    info!(
+        sender = %actor_hex,
+        target_pubkey = %target_hex,
+        cause_id,
+        "relay member removed"
+    );
 
     // Removal ends access now: close the member's and their agents'
     // live sessions (agents hold membership through their owner).
@@ -491,14 +497,21 @@ async fn execute_relay_admin_command(
             } else {
                 RemoveAs::Owner
             };
-            let outcome = remove_member(tenant, state, &target_hex, remove_as, &event.id.to_hex())
-                .await
-                .map_err(|e| match e {
-                    MemberWriteError::Database(e) => format!("database error: {e}"),
-                    MemberWriteError::RevokeIncomplete(e) => {
-                        format!("error: member removed but live revoke incomplete: {e}")
-                    }
-                })?;
+            let outcome = remove_member(
+                tenant,
+                state,
+                &target_hex,
+                remove_as,
+                &sender_hex,
+                &event.id.to_hex(),
+            )
+            .await
+            .map_err(|e| match e {
+                MemberWriteError::Database(e) => format!("database error: {e}"),
+                MemberWriteError::RevokeIncomplete(e) => {
+                    format!("error: member removed but live revoke incomplete: {e}")
+                }
+            })?;
             match outcome {
                 RemoveResult::Removed => {}
                 RemoveResult::IsOwner => {
