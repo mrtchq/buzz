@@ -219,8 +219,52 @@ void main() {
           isTimelineRow: true,
         );
         expect(sameSecond.liveOverlay.map((event) => event.id), ['z']);
+        // A complete window holds the whole channel, so a late-stored event
+        // dated before its oldest row still joins it.
+        final backdated = mergeLiveChannelWindowEvent(
+          exhausted,
+          _row('late', createdAt: 5),
+          isTimelineRow: true,
+        );
+        expect(backdated.liveOverlay.map((event) => event.id), ['late']);
       },
     );
+
+    test('a newest page keeps only pre-page live rows above its floor', () {
+      final buffered =
+          [
+            _row('newer', createdAt: 12),
+            _row('a-tie', createdAt: 9),
+            _row('z-tie', createdAt: 9),
+            _row('below', createdAt: 5),
+          ].fold(
+            const ChannelWindowStore.empty(),
+            (store, row) =>
+                mergeLiveChannelWindowEvent(store, row, isTimelineRow: true),
+          );
+      expect(buffered.liveOverlay, hasLength(4));
+
+      final partial = replaceNewestChannelWindow(
+        buffered,
+        _page(
+          rows: [_row('a', createdAt: 10), _row('m', createdAt: 9)],
+          hasMore: true,
+        ),
+      );
+      // `a-tie` sorts above the floor `m` in relay order; `z-tie` below it.
+      expect(partial.liveOverlay.map((event) => event.id), ['newer', 'a-tie']);
+
+      final complete = replaceNewestChannelWindow(
+        buffered,
+        _page(rows: [_row('a', createdAt: 10), _row('m', createdAt: 9)]),
+      );
+      expect(complete.liveOverlay.map((event) => event.id), [
+        'newer',
+        'a-tie',
+        'z-tie',
+        'below',
+      ]);
+    });
   });
 
   group('live thread summaries', () {

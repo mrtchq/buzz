@@ -181,10 +181,21 @@ ChannelWindowStore replaceNewestChannelWindow(
   _assertValidPage(page);
   final rowIds = page.rows.map((row) => row.event.id).toSet();
   final auxIds = page.aux.map((event) => event.id).toSet();
+  // Rows that arrived before the page and sit at or below its oldest row
+  // while older pages remain belong to those pages, not above a gap.
+  final floor = page.hasMore && page.rows.isNotEmpty
+      ? page.rows.last.event
+      : null;
   return ChannelWindowStore(
     pages: [page],
     liveOverlay: current.liveOverlay
-        .where((event) => !rowIds.contains(event.id))
+        .where(
+          (event) =>
+              !rowIds.contains(event.id) &&
+              (floor == null ||
+                  event.threadReference.parentId != null ||
+                  _compareRelayOrder(event, floor) < 0),
+        )
         .toList(),
     liveAux: current.liveAux
         .where((event) => !auxIds.contains(event.id))
@@ -340,10 +351,12 @@ ChannelWindowStore mergeLiveChannelWindowEvent(
   final oldest = oldestPage?.rows.isEmpty ?? true
       ? null
       : oldestPage!.rows.last.event;
+  // Below the oldest row, older pages own the event. A complete window has
+  // none, so a late or backdated event joins it whatever its time.
   if (!retainOutsideWindow &&
       oldest != null &&
-      (event.createdAt < oldest.createdAt ||
-          (oldestPage!.hasMore && _compareRelayOrder(event, oldest) >= 0))) {
+      oldestPage!.hasMore &&
+      _compareRelayOrder(event, oldest) >= 0) {
     return current;
   }
   final overlay =

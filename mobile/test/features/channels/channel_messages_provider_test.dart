@@ -674,6 +674,111 @@ void main() {
     },
   );
 
+  test('a live row that arrives during the first window read stays', () async {
+    final window = Completer<List<NostrEvent>>();
+    final relaySession = _RecordingRelaySessionNotifier(
+      queryResults: [window.future],
+    );
+    final container = _buildContainer(relaySession);
+    addTearDown(container.dispose);
+    List<String>? ids() => container
+        .read(channelMessagesProvider(_channelId))
+        .value
+        ?.map((event) => event.id)
+        .toList();
+
+    container.read(channelMessagesProvider(_channelId));
+    await relaySession.subscribed;
+    relaySession.emit(_event(id: 'during', createdAt: 20));
+    await _pumpEventQueue();
+    window.complete([_event(id: 'page', createdAt: 10), _bounds()]);
+    await _pumpEventQueue();
+    expect(ids(), ['page', 'during']);
+
+    // A later live event rebuilds the timeline from the window store.
+    relaySession.emit(_event(id: 'after', createdAt: 30));
+    await _pumpEventQueue();
+    expect(ids(), ['page', 'during', 'after']);
+  });
+
+  test('history starts before the live subscription settles', () async {
+    final live = Completer<void>();
+    final relaySession = _RecordingRelaySessionNotifier(
+      queryResults: [
+        [_event(id: 'page', createdAt: 10), _bounds()],
+      ],
+      liveReady: live.future,
+    );
+    final container = _buildContainer(relaySession);
+    addTearDown(container.dispose);
+
+    container.read(channelMessagesProvider(_channelId));
+    await _pumpEventQueue();
+    expect(relaySession.operations, ['subscribe', 'query']);
+    expect(
+      container
+          .read(channelMessagesProvider(_channelId))
+          .value
+          ?.map((event) => event.id),
+      ['page'],
+    );
+    // The live REQ reaches back over the relay's drift window.
+    final since = relaySession.liveFilters.single.since!;
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    expect(now - since, inInclusiveRange(960, 962));
+
+    live.complete();
+    await _pumpEventQueue();
+    relaySession.emit(_event(id: 'live', createdAt: 20));
+    await _pumpEventQueue();
+    expect(
+      container
+          .read(channelMessagesProvider(_channelId))
+          .value
+          ?.map((event) => event.id),
+      ['page', 'live'],
+    );
+  });
+
+  test(
+    'a live subscription that settles after the open is left retires',
+    () async {
+      final live = Completer<void>();
+      final relaySession = _RecordingRelaySessionNotifier(
+        liveReady: live.future,
+      );
+      final container = _buildContainer(relaySession);
+      addTearDown(container.dispose);
+
+      final sub = container.listen(
+        channelMessagesProvider(_channelId),
+        (_, _) {},
+      );
+      await relaySession.subscribed;
+      sub.close();
+      container.invalidate(channelMessagesProvider(_channelId));
+      await _pumpEventQueue();
+      final unsubscribed = relaySession.unsubscribes;
+      live.complete();
+      await _pumpEventQueue();
+      expect(relaySession.unsubscribes, greaterThan(unsubscribed));
+    },
+  );
+
+  test('the websocket fallback asks for the window page size', () async {
+    final relaySession = _RecordingRelaySessionNotifier(
+      historyResults: [
+        [_event(id: 'history', createdAt: 10)],
+      ],
+    );
+    final container = _buildContainer(relaySession);
+    addTearDown(container.dispose);
+
+    container.read(channelMessagesProvider(_channelId));
+    await _pumpEventQueue();
+    expect(relaySession.historyFilters.single.limit, 50);
+  });
+
   test(
     'initial window hydration preserves equal-second live message order',
     () async {
@@ -7000,6 +7105,10 @@ class _DeletedTargetSummaryResponse {
 class _RecordingRelaySessionNotifier extends RelaySessionNotifier {
   Object? historyError;
   final bool failSubscribe;
+
+  /// Holds each live subscription's handle, as a relay's EOSE would.
+  final Future<void>? liveReady;
+  int unsubscribes = 0;
   final Queue<Object> _queryResults;
   final Queue<List<NostrEvent>> _historyResults;
   final List<String> operations = [];
@@ -7024,6 +7133,7 @@ class _RecordingRelaySessionNotifier extends RelaySessionNotifier {
 
   _RecordingRelaySessionNotifier({
     this.failSubscribe = false,
+    this.liveReady,
     List<Object> queryResults = const [],
     List<List<NostrEvent>> historyResults = const [],
   }) : _queryResults = Queue<Object>.of(queryResults),
@@ -7150,7 +7260,9 @@ class _RecordingRelaySessionNotifier extends RelaySessionNotifier {
     }
     _listeners.add(onEvent);
     if (onClosed != null) _closeListeners.add(onClosed);
+    if (liveReady case final ready?) await ready;
     return () {
+      unsubscribes++;
       _listeners.remove(onEvent);
       if (onClosed != null) _closeListeners.remove(onClosed);
     };
