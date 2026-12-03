@@ -6,8 +6,10 @@
 
 mod community_policy;
 mod invites;
+mod members;
 pub use community_policy::{community_nip_fi_policy_status, set_community_nip_fi_policy};
 pub use invites::mint_community_invite;
+pub use members::{list_community_members, write_community_member};
 
 use crate::access::{AccessSlot, AuthMethod, AuthResult};
 use std::sync::Arc;
@@ -1258,6 +1260,7 @@ mod postgres_tests {
     mod creation_policy_postgres_tests;
     mod initial_policy_postgres_tests;
     mod invite_postgres_tests;
+    mod member_postgres_tests;
     use std::{
         collections::HashSet,
         sync::{Arc, Mutex},
