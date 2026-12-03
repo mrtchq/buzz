@@ -63,6 +63,50 @@ mod postgres_tests {
         }
     }
 
+    const OPERATOR_HOST: &str = "operator-ingress.example";
+    const POLICY_PATH: &str = "/operator/communities/membership-policy";
+
+    /// Set a community's members-only flag through the operator route.
+    async fn set_policy(
+        state: &Arc<AppState>,
+        operator: &nostr::Keys,
+        community: buzz_core::CommunityId,
+        host: &str,
+        closed: bool,
+    ) {
+        use base64::Engine as _;
+        use sha2::Digest as _;
+        use tower::ServiceExt as _;
+        let body = serde_json::json!({
+            "community_id": community.as_uuid(), "expected_host": host,
+            "require_relay_membership": closed,
+        })
+        .to_string();
+        let payload = hex::encode(sha2::Sha256::digest(body.as_bytes()));
+        let event = nostr::EventBuilder::new(nostr::Kind::HttpAuth, "")
+            .tags([
+                nostr::Tag::parse(["u", &format!("http://{OPERATOR_HOST}{POLICY_PATH}")]).unwrap(),
+                nostr::Tag::parse(["method", "POST"]).unwrap(),
+                nostr::Tag::parse(["payload", &payload]).unwrap(),
+            ])
+            .sign_with_keys(operator)
+            .unwrap();
+        let auth = base64::engine::general_purpose::STANDARD
+            .encode(serde_json::to_string(&event).unwrap());
+        let request = axum::http::Request::post(POLICY_PATH)
+            .header("host", OPERATOR_HOST)
+            .header("authorization", format!("Nostr {auth}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body))
+            .unwrap();
+        let response = build_router(state.clone()).oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), 65536)
+            .await
+            .unwrap();
+        assert_eq!(status, StatusCode::OK, "{host} -> {closed}: {body:?}");
+    }
+
     async fn admitted(
         addr: std::net::SocketAddr,
         host: &str,
@@ -116,10 +160,15 @@ mod postgres_tests {
         let mut configured = (*base).clone();
         let config = Arc::make_mut(&mut configured.config);
         config.allow_nip_oa_auth = true;
+        let operator = nostr::Keys::generate();
+        config.relay_operator_pubkeys = vec![operator.public_key().to_hex()];
+        config.relay_operator_api_origin = Some(format!("http://{OPERATOR_HOST}"));
         config.relay_private_key = Some(nostr::Keys::generate().secret_key().to_secret_hex());
         let redis = buzz_pubsub::redis_connection(&std::env::var("REDIS_URL").unwrap()).unwrap();
-        configured.admission_rate_limiter =
-            Arc::new(buzz_pubsub::rate_limiter::RedisRateLimiter::new(redis));
+        configured.admission_rate_limiter = Arc::new(
+            buzz_pubsub::rate_limiter::RedisRateLimiter::new(redis.clone()),
+        );
+        configured.nip98_replay = Arc::new(buzz_pubsub::RedisNip98ReplayGuard::new(redis));
         let state = Arc::new(configured);
 
         let owner = nostr::Keys::generate();
@@ -195,7 +244,7 @@ mod postgres_tests {
         .await;
 
         // Closing the open community: a fresh stranger connection is refused
-        // at once, and the sweep drops the live stranger while the owner and
+        // at once, and the route's sweep drops the live stranger while the owner and
         // the owner's agent stay connected.
         let mut owner_open = admitted(addr, &open_host, &owner, None).await;
         let mut owner_agent_open = admitted(
@@ -205,31 +254,16 @@ mod postgres_tests {
             Some(&nip_oa(&owner, &owner_agent)),
         )
         .await;
-        let buzz_db::community_auth::MembershipPolicyOutcome::Applied { previous, policy } = state
-            .db
-            .set_community_require_relay_membership(*open.id.as_uuid(), true)
-            .await
-            .unwrap()
-        else {
-            panic!("close")
-        };
-        assert!(!previous && policy.require_relay_membership);
+        set_policy(&state, &operator, open.id, &open_host, true).await;
         refused(addr, &open_host, &nostr::Keys::generate()).await;
-        assert_eq!(state.revalidate_live_communities().await, 1);
         dropped(&mut stranger_open).await;
+        assert_eq!(state.revalidate_live_communities().await, 0);
         for client in [&mut owner_open, &mut owner_agent_open] {
             alive(client).await;
         }
 
         // Reopening drops nothing and admits strangers again.
-        state
-            .db
-            .set_community_require_relay_membership(*open.id.as_uuid(), false)
-            .await
-            .unwrap();
-        // The operator route invalidates the host lease on every flip; this
-        // direct write must do the same.
-        state.invalidate_community_host(&buzz_core::TenantContext::resolved(open.id, &open_host));
+        set_policy(&state, &operator, open.id, &open_host, false).await;
         assert_eq!(state.revalidate_live_communities().await, 0);
         admitted(addr, &open_host, &stranger, None).await;
 
