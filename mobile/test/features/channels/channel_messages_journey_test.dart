@@ -65,7 +65,7 @@ void main() {
         );
         // History does not wait for the live REQ. A message committed after
         // the history read and before the relay admits the REQ is replayed
-        // by it, since the relay stores nothing dated before its drift window.
+        // by it, including one from a sender whose clock runs behind.
         expect(timeline(), ['first', 'second']);
         expect(
           relay.queries,
@@ -73,16 +73,16 @@ void main() {
           reason: 'read the channel window, then its system notices',
         );
         relay.seed([
-          message('committed as it opened', now - 60),
-          message('backdated to the drift window', now - 900),
+          message('from a slow clock', now - 50),
+          message('committed as it opened', now),
         ]);
         admitted.complete();
         settle();
         expect(timeline(), [
-          'backdated to the drift window',
-          'committed as it opened',
+          'from a slow clock',
           'first',
           'second',
+          'committed as it opened',
         ]);
         expect(
           relay.reqs.where((req) => (req[1] as String).startsWith('h-')),

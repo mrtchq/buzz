@@ -24,6 +24,10 @@ part 'channel_messages_provider/notices.dart';
 /// such as a profile pushed over the chat, returns without a catch-up fetch.
 const _liveDetachDelay = Duration(seconds: 30);
 
+/// How far a channel's live REQ replays behind its open, for clock skew
+/// between this device and the senders, as the reconnect replay allows.
+const _liveReplaySeconds = 60;
+
 const _channelLiveEventKinds = [
   ...EventKind.channelEventKinds,
   EventKind.channelThreadSummary,
@@ -47,6 +51,9 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
   bool _usingChannelWindow = false;
   ChannelPageCursor? _legacyHistoryCursor;
   bool _initialWindowQueryInFlight = false;
+
+  /// Set while a batch of live events applies, to publish it once.
+  bool _holdLivePublish = false;
   int _initVersion = 0;
   ChannelWindowStore _windowStore = const ChannelWindowStore.empty();
 
@@ -257,6 +264,48 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     final ticket = cacheScope == null
         ? null
         : cache.capture(cacheScope, (channelId: channelId, rootId: ''));
+    final openedAt = _currentUnixSeconds();
+    void onLive(NostrEvent event) {
+      if (cacheScope != null &&
+          (event.channelId == null || event.channelId == channelId) &&
+          (event.kind == EventKind.deletion ||
+              event.kind == EventKind.nip29DeleteEvent ||
+              event.kind == EventKind.streamMessageEdit)) {
+        pruneSavedMessageTargets(ref, cacheScope, channelId, {
+          for (final tag in event.tags)
+            if (tag.length > 1 && tag[0] == 'e') tag[1],
+        }, edited: event.kind == EventKind.streamMessageEdit);
+      }
+      _handleLiveEvent(event);
+    }
+
+    // The REQ's replay waits for both it and the page to settle. What the
+    // page holds is already shown and saved with it; the rest is handled
+    // as live, with one publish for the lot.
+    final replay = <NostrEvent>[];
+    var replaying = true;
+    var pageSettled = false;
+    var covered = const <String>{};
+    void drainReplay() {
+      if (replaying || !pageSettled || replay.isEmpty) return;
+      final events = replay.where((e) => !covered.contains(e.id)).toList()
+        ..sort(compareChannelTimelineEventsChronologically);
+      replay.clear();
+      if (!_isCurrentInit(initVersion) || _accessDenial != null) return;
+      _holdLivePublish = true;
+      try {
+        for (final event in events) {
+          if (!_isCurrentInit(initVersion) || _accessDenial != null) return;
+          onLive(event);
+        }
+      } finally {
+        _holdLivePublish = false;
+      }
+      if (events.isNotEmpty && _isCurrentInit(initVersion)) {
+        _publishHeldLiveEvents();
+      }
+    }
+
     ChannelOpenTimer? openTimer;
     final refusal = ChannelOpenTimer.refusal(ref, loaded: _hasLoadedHistory);
     _openRefusal = refusal;
@@ -269,11 +318,9 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
       if (_hasListeners) _openTimer = openTimer;
 
       // History starts without waiting for the live EOSE. The relay admits
-      // the live REQ only after its access checks, so an event stored after
-      // the history read and before that admission reaches neither, unless
-      // the live replay reaches back to it. The relay stores no `created_at`
-      // more than its drift window from its own clock, so starting the live
-      // filter that far back replays every such event, however it is dated.
+      // the live REQ only after its access checks, so a message stored after
+      // the history read and before that admission reaches neither unless
+      // the live replay reaches back to it.
       Future<void> attachLive() async {
         try {
           final unsubscribe = await session.subscribe(
@@ -282,24 +329,15 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
               tags: {
                 '#h': [channelId],
               },
-              since: _currentUnixSeconds() - relayLiveWindowSkewSeconds,
+              since: openedAt - _liveReplaySeconds,
               limit: 200,
             ),
             (event) {
               if (!_isCurrentInit(initVersion) || _accessDenial != null) {
+                replay.clear();
                 return;
               }
-              if (cacheScope != null &&
-                  (event.channelId == null || event.channelId == channelId) &&
-                  (event.kind == EventKind.deletion ||
-                      event.kind == EventKind.nip29DeleteEvent ||
-                      event.kind == EventKind.streamMessageEdit)) {
-                pruneSavedMessageTargets(ref, cacheScope, channelId, {
-                  for (final tag in event.tags)
-                    if (tag.length > 1 && tag[0] == 'e') tag[1],
-                }, edited: event.kind == EventKind.streamMessageEdit);
-              }
-              _handleLiveEvent(event);
+              replaying ? replay.add(event) : onLive(event);
             },
             onClosed: (message) {
               if (!_isCurrentInit(initVersion) ||
@@ -333,6 +371,9 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
           debugPrint(
             '[ChannelMessagesNotifier] live subscription failed for $channelId: $error',
           );
+        } finally {
+          replaying = false;
+          drainReplay();
         }
       }
 
@@ -344,6 +385,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
         initVersion,
       );
       if (!_isCurrentInit(initVersion)) return;
+      covered = {for (final event in wireEvents) event.id};
       // Legacy history can return an empty result for a refused read.
       if (_accessDenial != null && !_usingChannelWindow && history.isEmpty) {
         return;
@@ -423,6 +465,8 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
       if (_isCurrentInit(initVersion)) {
         _initInFlight = false;
         _deletionOwnerQueue.resume();
+        pageSettled = true;
+        drainReplay();
       }
     }
   }
@@ -468,65 +512,6 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     state = denial;
   }
 
-  Future<(List<NostrEvent>, List<NostrEvent>)> _fetchNewestHistory(
-    RelaySessionNotifier session,
-    int initVersion,
-  ) async {
-    if (flatTimeline) {
-      _usingChannelWindow = false;
-      final history = await session.fetchHistory(
-        NostrFilters.messages(channelId),
-      );
-      history.sort(compareChannelTimelineEventsChronologically);
-      return (history, history.reversed.toList());
-    }
-    try {
-      _initialWindowQueryInFlight = true;
-      final pageVersion = ++_threadQuerySerial;
-      final wireEvents = await session.queryRelay([_channelWindowFilter(null)]);
-      if (!_isCurrentInit(initVersion)) {
-        return const (<NostrEvent>[], <NostrEvent>[]);
-      }
-      final page = parseChannelWindowResponse(wireEvents, channelId, null);
-      _initialWindowQueryInFlight = false;
-      _windowStore = replaceNewestChannelWindow(
-        _windowStore,
-        page,
-        retainLiveSummaryRootIds: _liveSummaryRootsDuringInitialWindowQuery,
-      );
-      _reconnectSummaries = const {};
-      _liveSummaryRootsDuringInitialWindowQuery.clear();
-      _pruneOffWindowReplies();
-      _usingChannelWindow = true;
-      _reconcilePageSummaries(page, pageVersion);
-      _reachedOldest = !channelWindowHasMore(_windowStore);
-      return (_windowEvents(), wireEvents);
-    } catch (error) {
-      if (!_isCurrentInit(initVersion)) rethrow;
-      _initialWindowQueryInFlight = false;
-      _liveSummaryRootsDuringInitialWindowQuery.clear();
-      // Legacy history would re-run the timed-out work another way.
-      // An access refusal must reach the outer cache-clearing handler. A
-      // second transport cannot turn that refusal into a transient failure.
-      if (isRelayDeadlineError(error) || isRelayChannelAccessDenied(error)) {
-        rethrow;
-      }
-      debugPrint(
-        '[ChannelMessagesNotifier] channel window unavailable for $channelId, falling back to WS history: $error',
-      );
-      _usingChannelWindow = false;
-      // The same first page the window asks for, not the flat default.
-      final history = await session.fetchHistory(
-        NostrFilters.messages(
-          channelId,
-          limit: _channelWindowFilter(null).limit,
-        ),
-      );
-      history.sort(compareChannelTimelineEventsChronologically);
-      return (history, history.reversed.toList());
-    }
-  }
-
   void _handleLiveEvent(
     NostrEvent event, {
     bool authoritative = true,
@@ -563,10 +548,12 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     } else {
       // The first page keeps what the store holds when it lands.
       if (_initialWindowQueryInFlight) _mergeWindowEventIntoStore(event);
-      final current = state.value ?? _lastKnownMessages ?? const <NostrEvent>[];
+      final current = _holdLivePublish
+          ? _lastKnownMessages ?? const <NostrEvent>[]
+          : state.value ?? _lastKnownMessages ?? const <NostrEvent>[];
       final merged = _boundEventReplies(_mergeEvent(current, event));
       _lastKnownMessages = merged;
-      state = AsyncData(merged);
+      if (!_holdLivePublish) state = AsyncData(merged);
     }
     final rootId = event.threadReference.rootId;
     if (event.threadReference.parentId != null &&
@@ -610,6 +597,17 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     if (!_mergeWindowEventIntoStore(event, summaryVersion: summaryVersion)) {
       return;
     }
+    if (!_holdLivePublish) _publishWindow();
+  }
+
+  /// Publishes what live events changed while their publishes were held.
+  void _publishHeldLiveEvents() {
+    if (_usingChannelWindow) return _publishWindow();
+    final events = _lastKnownMessages;
+    if (events != null) state = AsyncData(events);
+  }
+
+  void _publishWindow() {
     final windowEvents = _windowEvents();
     // Flattening already orders the window. Only merge and sort again when
     // there are retained deep-link events to include.
@@ -685,43 +683,6 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
       _reconcileLiveSummaryPayloads(event);
     }
     return true;
-  }
-
-  List<NostrEvent> _boundedReplies(Iterable<NostrEvent> events) {
-    final sorted = events.toList()
-      ..sort((a, b) => compareThreadRepliesChronologically(b, a));
-    final counts = <String?, int>{};
-    final seen = <String>{};
-    final retained = <NostrEvent>[];
-    for (final event in sorted) {
-      if (!seen.add(event.id)) continue;
-      final root = event.threadReference.rootId;
-      final count = counts[root] ?? 0;
-      if (count >= _maxCachedRepliesPerRoot) continue;
-      retained.add(event);
-      counts[root] = count + 1;
-      if (retained.length == _maxCachedReplies) break;
-    }
-    return retained;
-  }
-
-  List<NostrEvent> _boundEventReplies(List<NostrEvent> events) {
-    if (flatTimeline) return events;
-    final replies = events.where(
-      (event) =>
-          EventKind.channelTimelineContentKinds.contains(event.kind) &&
-          event.threadReference.parentId != null,
-    );
-    final retained = _boundedReplies(replies).map((event) => event.id).toSet();
-    _reconcileEvictedReplies(replies, retained);
-    return events
-        .where(
-          (event) =>
-              !EventKind.channelTimelineContentKinds.contains(event.kind) ||
-              event.threadReference.parentId == null ||
-              retained.contains(event.id),
-        )
-        .toList();
   }
 
   void _trimReplyOverlay() {

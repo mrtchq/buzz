@@ -13,6 +13,102 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
     return parseChannelWindowResponse(events, channelId, cursor);
   }
 
+  List<NostrEvent> _boundedReplies(Iterable<NostrEvent> events) {
+    final sorted = events.toList()
+      ..sort((a, b) => compareThreadRepliesChronologically(b, a));
+    final counts = <String?, int>{};
+    final seen = <String>{};
+    final retained = <NostrEvent>[];
+    for (final event in sorted) {
+      if (!seen.add(event.id)) continue;
+      final root = event.threadReference.rootId;
+      final count = counts[root] ?? 0;
+      if (count >= _maxCachedRepliesPerRoot) continue;
+      retained.add(event);
+      counts[root] = count + 1;
+      if (retained.length == _maxCachedReplies) break;
+    }
+    return retained;
+  }
+
+  List<NostrEvent> _boundEventReplies(List<NostrEvent> events) {
+    if (flatTimeline) return events;
+    final replies = events.where(
+      (event) =>
+          EventKind.channelTimelineContentKinds.contains(event.kind) &&
+          event.threadReference.parentId != null,
+    );
+    final retained = _boundedReplies(replies).map((event) => event.id).toSet();
+    _reconcileEvictedReplies(replies, retained);
+    return events
+        .where(
+          (event) =>
+              !EventKind.channelTimelineContentKinds.contains(event.kind) ||
+              event.threadReference.parentId == null ||
+              retained.contains(event.id),
+        )
+        .toList();
+  }
+
+  Future<(List<NostrEvent>, List<NostrEvent>)> _fetchNewestHistory(
+    RelaySessionNotifier session,
+    int initVersion,
+  ) async {
+    if (flatTimeline) {
+      _usingChannelWindow = false;
+      final history = await session.fetchHistory(
+        NostrFilters.messages(channelId),
+      );
+      history.sort(compareChannelTimelineEventsChronologically);
+      return (history, history.reversed.toList());
+    }
+    try {
+      _initialWindowQueryInFlight = true;
+      final pageVersion = ++_threadQuerySerial;
+      final wireEvents = await session.queryRelay([_channelWindowFilter(null)]);
+      if (!_isCurrentInit(initVersion)) {
+        return const (<NostrEvent>[], <NostrEvent>[]);
+      }
+      final page = parseChannelWindowResponse(wireEvents, channelId, null);
+      _initialWindowQueryInFlight = false;
+      _windowStore = replaceNewestChannelWindow(
+        _windowStore,
+        page,
+        retainLiveSummaryRootIds: _liveSummaryRootsDuringInitialWindowQuery,
+      );
+      _reconnectSummaries = const {};
+      _liveSummaryRootsDuringInitialWindowQuery.clear();
+      _pruneOffWindowReplies();
+      _usingChannelWindow = true;
+      _reconcilePageSummaries(page, pageVersion);
+      _reachedOldest = !channelWindowHasMore(_windowStore);
+      return (_windowEvents(), wireEvents);
+    } catch (error) {
+      if (!_isCurrentInit(initVersion)) rethrow;
+      _initialWindowQueryInFlight = false;
+      _liveSummaryRootsDuringInitialWindowQuery.clear();
+      // Legacy history would re-run the timed-out work another way.
+      // An access refusal must reach the outer cache-clearing handler. A
+      // second transport cannot turn that refusal into a transient failure.
+      if (isRelayDeadlineError(error) || isRelayChannelAccessDenied(error)) {
+        rethrow;
+      }
+      debugPrint(
+        '[ChannelMessagesNotifier] channel window unavailable for $channelId, falling back to WS history: $error',
+      );
+      _usingChannelWindow = false;
+      // The same first page the window asks for, not the flat default.
+      final history = await session.fetchHistory(
+        NostrFilters.messages(
+          channelId,
+          limit: _channelWindowFilter(null).limit,
+        ),
+      );
+      history.sort(compareChannelTimelineEventsChronologically);
+      return (history, history.reversed.toList());
+    }
+  }
+
   NostrFilter _channelWindowFilter(ChannelPageCursor? cursor) => NostrFilter(
     kinds: EventKind.channelWindowPageKinds,
     tags: {

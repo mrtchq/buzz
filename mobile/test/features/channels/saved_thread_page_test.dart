@@ -117,6 +117,9 @@ void main() {
     await root.delete(recursive: true);
   });
 
+  // Past the live REQ's replay, so later emits are live deliveries.
+  Future<void> settleLive() => Future<void>.delayed(Duration.zero);
+
   Future<void> paint() async {
     await Future<void>.delayed(Duration.zero);
     binding.handleBeginFrame(null);
@@ -212,6 +215,7 @@ void main() {
     container.listen(channelMessagesProvider(args.channelId), (_, _) {});
     relay.connect();
     await relay.subscribed.future;
+    await settleLive();
     relay.emit(edit);
     expect(await readSaved(), isNull);
 
@@ -289,6 +293,7 @@ void main() {
       container.listen(channel, (_, _) {});
       relay.connect();
       await relay.subscribed.future;
+      await settleLive();
       relay.emit(head);
       expect(container.read(channel).value, contains(head));
       relay.threadQueries.add(Future.value([reply]));
@@ -394,6 +399,7 @@ void main() {
       container.listen(channel, (_, _) {});
       relay.connect();
       await relay.subscribed.future;
+      await settleLive();
       relay.emit(head);
       relay.threadQueries.add(Future.value([deleted, newer]));
       final replies = threadRepliesProvider(args);
@@ -463,6 +469,7 @@ void main() {
       container.listen(channel, (_, _) {});
       relay.connect();
       await relay.subscribed.future;
+      await settleLive();
       final response = Completer<List<NostrEvent>>();
       relay.threadQueries.add(response.future);
       final replies = threadRepliesProvider(_args);
@@ -528,6 +535,7 @@ void main() {
     container.listen(channelMessagesProvider(_args.channelId), (_, _) {});
     relay.connect();
     await relay.subscribed.future;
+    await settleLive();
     relay.emit(
       _event('', kind: EventKind.deletion, deletionTarget: removed.id),
     );

@@ -634,6 +634,8 @@ void main() {
 
       container.read(channelMessagesProvider(_channelId));
       await relaySession.subscribed;
+      // Delivered after the live REQ's replay: live, whatever its date.
+      await _pumpEventQueue();
 
       relaySession.emit(_event(id: 'live', createdAt: 20));
       await _pumpEventQueue();
@@ -722,10 +724,10 @@ void main() {
           ?.map((event) => event.id),
       ['page'],
     );
-    // The live REQ reaches back over the relay's drift window.
+    // The live REQ reaches back past the admission gap and sender skew.
     final since = relaySession.liveFilters.single.since!;
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    expect(now - since, inInclusiveRange(960, 962));
+    expect(now - since, inInclusiveRange(60, 62));
 
     live.complete();
     await _pumpEventQueue();
@@ -739,6 +741,86 @@ void main() {
       ['page', 'live'],
     );
   });
+
+  for (final pageFirst in [true, false]) {
+    test('a live REQ replay applies once after its page '
+        '(${pageFirst ? 'page' : 'EOSE'} first)', () async {
+      const scope = (communityId: 'replay-once', pubkey: 'viewer');
+      final store = SavedMessageStore(
+        root: () async => null,
+        diagnostics: const NoopDiagnosticReporter(),
+      );
+      final live = Completer<void>();
+      final window = Completer<List<NostrEvent>>();
+      final relaySession = _RecordingRelaySessionNotifier(
+        queryResults: [window.future],
+        liveReady: live.future,
+      );
+      final container = ProviderContainer(
+        overrides: [
+          relaySessionProvider.overrideWith(() => relaySession),
+          savedMessageScopeProvider.overrideWithValue(scope),
+          savedMessageStoreProvider.overrideWithValue(store),
+        ],
+      );
+      addTearDown(container.dispose);
+      final published = <List<String>?>[];
+      container.listen(
+        channelMessagesProvider(_channelId),
+        (_, next) => published.add(next.value?.map((e) => e.id).toList()),
+      );
+      await relaySession.subscribed;
+      final page = store.capture(scope, (channelId: _channelId, rootId: ''));
+      NostrEvent edit(String id, int createdAt) => NostrEvent(
+        id: id,
+        pubkey: 'alice',
+        createdAt: createdAt,
+        kind: EventKind.streamMessageEdit,
+        tags: const [
+          ['h', _channelId],
+          ['e', 'row'],
+        ],
+        content: id,
+        sig: 'sig',
+      );
+      final pageEdit = edit('page-edit', 15);
+
+      // Replay: what the page holds, then what it missed.
+      relaySession.emit(_event(id: 'row', createdAt: 10));
+      relaySession.emit(pageEdit);
+      for (var i = 0; i < 3; i++) {
+        relaySession.emit(_event(id: 'gap-$i', createdAt: 20 + i));
+      }
+      await _pumpEventQueue();
+      expect(published, isEmpty, reason: 'replay waits for its page');
+
+      final pageRows = [_event(id: 'row', createdAt: 10), pageEdit, _bounds()];
+      if (pageFirst) {
+        window.complete(pageRows);
+        await _pumpEventQueue();
+        expect(published.last, ['row', 'page-edit']);
+        published.clear();
+        live.complete();
+      } else {
+        live.complete();
+        await _pumpEventQueue();
+        expect(published, isEmpty, reason: 'and for its EOSE');
+        window.complete(pageRows);
+        published.clear();
+      }
+      await _pumpEventQueue();
+      expect(store.isCurrent(page), isTrue, reason: 'the page edit is saved');
+      expect(published, hasLength(pageFirst ? 1 : 2));
+      expect(published.last, ['row', 'page-edit', 'gap-0', 'gap-1', 'gap-2']);
+
+      // An edit the page missed still retires the saved page, as on main.
+      published.clear();
+      relaySession.emit(edit('late-edit', 30));
+      await _pumpEventQueue();
+      expect(store.isCurrent(page), isFalse);
+      expect(published, hasLength(1));
+    });
+  }
 
   test(
     'a live subscription that settles after the open is left retires',
@@ -791,6 +873,8 @@ void main() {
 
       container.read(channelMessagesProvider(_channelId));
       await relaySession.subscribed;
+      // Delivered after the live REQ's replay: live, whatever its date.
+      await _pumpEventQueue();
 
       relaySession.emit(_event(id: 'z-live', createdAt: 20));
       relaySession.emit(_event(id: 'a-live', createdAt: 20));
@@ -1642,6 +1726,8 @@ void main() {
 
       container.read(channelMessagesProvider(_channelId));
       await relaySession.subscribed;
+      // Delivered after the live REQ's replay: live, whatever its date.
+      await _pumpEventQueue();
 
       relaySession.emit(_event(id: 'live', createdAt: 20));
       await _pumpEventQueue();
@@ -1819,6 +1905,8 @@ void main() {
 
       container.read(channelMessagesProvider(_channelId));
       await relaySession.subscribed;
+      // Delivered after the live REQ's replay: live, whatever its date.
+      await _pumpEventQueue();
       final notifier = container.read(
         channelMessagesProvider(_channelId).notifier,
       );
