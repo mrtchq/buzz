@@ -634,6 +634,7 @@ mod postgres_tests {
                     &owner,
                     &issuers(),
                     required,
+                    false,
                     &keys,
                 )
                 .await
@@ -654,7 +655,7 @@ mod postgres_tests {
             for bindings in [&[][..], changed.as_slice()] {
                 let retry = db
                     .create_community_with_owner_and_nip_fi_policy(
-                        &host, &owner, bindings, !required, &keys,
+                        &host, &owner, bindings, !required, false, &keys,
                     )
                     .await
                     .unwrap();
@@ -674,7 +675,14 @@ mod postgres_tests {
                 .bind(record.id.as_uuid()).execute(&db.pool).await.unwrap();
             let disabled = db.community_auth_policy(record.id).await.unwrap().unwrap();
             let replay = db
-                .create_community_with_owner_and_nip_fi_policy(&host, &owner, &[], true, &keys)
+                .create_community_with_owner_and_nip_fi_policy(
+                    &host,
+                    &owner,
+                    &[],
+                    true,
+                    false,
+                    &keys,
+                )
                 .await
                 .unwrap();
             let CreateCommunityWithOwnerResult::Created(replay) = replay.outcome else {
@@ -693,6 +701,7 @@ mod postgres_tests {
                     &nostr::Keys::generate().public_key().to_hex(),
                     &[],
                     true,
+                    false,
                     &keys,
                 )
                 .await
@@ -702,7 +711,9 @@ mod postgres_tests {
         for bindings in [vec![], vec![String::new()]] {
             let host = unique_host("refused-initial-policy");
             let refusal = db
-                .create_community_with_owner_and_nip_fi_policy(&host, OWNER, &bindings, true, &keys)
+                .create_community_with_owner_and_nip_fi_policy(
+                    &host, OWNER, &bindings, true, false, &keys,
+                )
                 .await;
             if bindings.is_empty() {
                 assert!(matches!(refusal, Err(crate::DbError::NipFiBindingRequired)));

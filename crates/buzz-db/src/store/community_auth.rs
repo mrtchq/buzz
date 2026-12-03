@@ -129,6 +129,15 @@ pub struct CommunityAuthPolicy {
     pub requires_nip_fi: bool,
     /// Zero before the first operation; increases with every accepted CAS intent.
     pub policy_generation: i64,
+    /// Stored members-only admission. The global env flag remains a floor.
+    pub require_relay_membership: bool,
+}
+
+impl CommunityAuthPolicy {
+    /// Members-only admission for this community, given the deployment floor.
+    pub fn members_only(&self, global: bool) -> bool {
+        global || self.require_relay_membership
+    }
 }
 
 // One statement gives status a single primary-database snapshot. Missing trust,
@@ -228,6 +237,7 @@ impl Db {
                     community_id: row.try_get("id")?,
                     requires_nip_fi: row.try_get("requires_nip_fi")?,
                     policy_generation: row.try_get("policy_generation")?,
+                    require_relay_membership: row.try_get("require_relay_membership")?,
                 },
             ))
         })
@@ -262,7 +272,7 @@ impl Db {
             crate::observability::WriterOperation::Authorization,
         )
         .await?;
-        Ok(sqlx::query_as("SELECT id, requires_nip_fi, policy_generation FROM communities
+        Ok(sqlx::query_as("SELECT id, requires_nip_fi, policy_generation, require_relay_membership FROM communities
             WHERE id = $1 AND archived_at IS NULL AND deleted_at IS NULL AND deletion_state = 'active'")
             .bind(community.as_uuid()).fetch_optional(&mut *connection).await?)
     }
@@ -447,6 +457,9 @@ impl Db {
         Ok(PolicyOutcome::Accepted(Box::new(record)))
     }
 }
+
+mod membership_policy;
+pub use membership_policy::MembershipPolicyOutcome;
 
 #[cfg(test)]
 mod postgres_tests;

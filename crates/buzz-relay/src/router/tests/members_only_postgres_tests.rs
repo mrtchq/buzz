@@ -1,0 +1,260 @@
+//! Per-community members-only admission over real sockets, with the NIP-FI
+//! mode Off: one relay serves a closed community beside an open one.
+mod postgres_tests {
+    use super::super::postgres_tests::real_db_state;
+    use super::super::*;
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
+    type Client = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+
+    async fn frame(client: &mut Client) -> Option<Message> {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match client.next().await {
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                    Some(Ok(message)) => return Some(message),
+                    _ => return None,
+                }
+            }
+        })
+        .await
+        .expect("frame timeout")
+    }
+
+    /// AUTH as `key` on `host`, optionally carrying a NIP-OA `auth` tag.
+    /// Returns the socket and the relay's `OK` reply.
+    async fn auth(
+        addr: std::net::SocketAddr,
+        host: &str,
+        key: &nostr::Keys,
+        nip_oa: Option<&str>,
+    ) -> (Client, serde_json::Value) {
+        let mut request = format!("ws://{addr}/").into_client_request().unwrap();
+        request.headers_mut().insert("host", host.parse().unwrap());
+        let (mut client, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+        let Some(Message::Text(challenge)) = frame(&mut client).await else {
+            panic!("challenge")
+        };
+        let challenge: serde_json::Value = serde_json::from_str(&challenge).unwrap();
+        let mut event = nostr::EventBuilder::new(nostr::Kind::Authentication, "")
+            .tag(nostr::Tag::parse(["relay", &format!("ws://{host}")]).unwrap())
+            .tag(nostr::Tag::parse(["challenge", challenge[1].as_str().unwrap()]).unwrap());
+        if let Some(tag) = nip_oa {
+            let parts: Vec<String> = serde_json::from_str(tag).unwrap();
+            event = event.tag(nostr::Tag::parse(parts).unwrap());
+        }
+        let event = event.sign_with_keys(key).unwrap();
+        client
+            .send(Message::Text(
+                serde_json::json!(["AUTH", event]).to_string().into(),
+            ))
+            .await
+            .unwrap();
+        loop {
+            let Some(Message::Text(text)) = frame(&mut client).await else {
+                panic!("closed before OK")
+            };
+            let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+            if value[0] == "OK" {
+                return (client, value);
+            }
+        }
+    }
+
+    async fn admitted(
+        addr: std::net::SocketAddr,
+        host: &str,
+        key: &nostr::Keys,
+        nip_oa: Option<&str>,
+    ) -> Client {
+        let (client, ok) = auth(addr, host, key, nip_oa).await;
+        assert_eq!(ok[2], true, "{host}: {ok}");
+        client
+    }
+
+    async fn refused(addr: std::net::SocketAddr, host: &str, key: &nostr::Keys) {
+        let (_, ok) = auth(addr, host, key, None).await;
+        assert_eq!(ok[2], false, "{host}: {ok}");
+        assert_eq!(ok[3], "restricted: not a relay member");
+    }
+
+    async fn alive(client: &mut Client) {
+        client
+            .send(Message::Ping(bytes::Bytes::from_static(b"live")))
+            .await
+            .unwrap();
+        loop {
+            match tokio::time::timeout(Duration::from_secs(10), client.next())
+                .await
+                .expect("pong timeout")
+            {
+                Some(Ok(Message::Pong(_))) => return,
+                Some(Ok(Message::Ping(_))) => {}
+                other => panic!("socket not alive: {other:?}"),
+            }
+        }
+    }
+
+    async fn dropped(client: &mut Client) {
+        while let Some(message) = frame(client).await {
+            if matches!(message, Message::Close(_)) {
+                return;
+            }
+        }
+    }
+
+    fn nip_oa(owner: &nostr::Keys, agent: &nostr::Keys) -> String {
+        buzz_sdk::nip_oa::compute_auth_tag(owner, &agent.public_key(), "").unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres and Redis"]
+    async fn closed_community_admits_only_members_beside_an_open_neighbor() {
+        let base = real_db_state().await.unwrap();
+        let mut configured = (*base).clone();
+        let config = Arc::make_mut(&mut configured.config);
+        config.allow_nip_oa_auth = true;
+        config.relay_private_key = Some(nostr::Keys::generate().secret_key().to_secret_hex());
+        let redis = buzz_pubsub::redis_connection(&std::env::var("REDIS_URL").unwrap()).unwrap();
+        configured.admission_rate_limiter =
+            Arc::new(buzz_pubsub::rate_limiter::RedisRateLimiter::new(redis));
+        let state = Arc::new(configured);
+
+        let owner = nostr::Keys::generate();
+        let (member, stranger) = (nostr::Keys::generate(), nostr::Keys::generate());
+        let (member_agent, owner_agent) = (nostr::Keys::generate(), nostr::Keys::generate());
+        let closed_host = format!("members-only-{}.example", uuid::Uuid::new_v4());
+        let open_host = format!("open-{}.example", uuid::Uuid::new_v4());
+        let buzz_db::CreateCommunityWithOwnerResult::Created(closed) = state
+            .db
+            .create_community_with_owner_and_nip_fi_policy(
+                &closed_host,
+                &owner.public_key().to_hex(),
+                &[],
+                false,
+                true,
+                &owner,
+            )
+            .await
+            .unwrap()
+            .outcome
+        else {
+            panic!("closed community")
+        };
+        assert!(closed.require_relay_membership);
+        let buzz_db::CreateCommunityWithOwnerResult::Created(open) = state
+            .db
+            .create_community_with_owner(&open_host, &owner.public_key().to_hex(), &owner)
+            .await
+            .unwrap()
+            .outcome
+        else {
+            panic!("open community")
+        };
+        state
+            .db
+            .add_relay_member(
+                closed.id,
+                &member.public_key().to_hex(),
+                "member",
+                None,
+                &owner,
+            )
+            .await
+            .map(|write| write.outcome)
+            .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = build_router(state.clone())
+            .into_make_service_with_connect_info::<std::net::SocketAddr>();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        // NIP-11 advertises NIP-43 only where membership is enforced.
+        for (host, advertised) in [(&closed_host, true), (&open_host, false)] {
+            let info = crate::nip11::nip11_document(&state, host)
+                .await
+                .unwrap_or_else(|_| panic!("nip11 {host}"));
+            assert_eq!(info.supported_nips.contains(&43), advertised, "{host}");
+        }
+
+        // The same stranger key is refused by the closed community and
+        // admitted by its open neighbor on the same relay.
+        refused(addr, &closed_host, &stranger).await;
+        let mut stranger_open = admitted(addr, &open_host, &stranger, None).await;
+        let mut member_socket = admitted(addr, &closed_host, &member, None).await;
+        // An agent with no roster row of its own gets in through its owner.
+        let mut member_agent_socket = admitted(
+            addr,
+            &closed_host,
+            &member_agent,
+            Some(&nip_oa(&member, &member_agent)),
+        )
+        .await;
+
+        // Closing the open community: a fresh stranger connection is refused
+        // at once, and the sweep drops the live stranger while the owner and
+        // the owner's agent stay connected.
+        let mut owner_open = admitted(addr, &open_host, &owner, None).await;
+        let mut owner_agent_open = admitted(
+            addr,
+            &open_host,
+            &owner_agent,
+            Some(&nip_oa(&owner, &owner_agent)),
+        )
+        .await;
+        let buzz_db::community_auth::MembershipPolicyOutcome::Applied { previous, policy } = state
+            .db
+            .set_community_require_relay_membership(*open.id.as_uuid(), true)
+            .await
+            .unwrap()
+        else {
+            panic!("close")
+        };
+        assert!(!previous && policy.require_relay_membership);
+        refused(addr, &open_host, &nostr::Keys::generate()).await;
+        assert_eq!(state.revalidate_live_communities().await, 1);
+        dropped(&mut stranger_open).await;
+        for client in [&mut owner_open, &mut owner_agent_open] {
+            alive(client).await;
+        }
+
+        // Reopening drops nothing and admits strangers again.
+        state
+            .db
+            .set_community_require_relay_membership(*open.id.as_uuid(), false)
+            .await
+            .unwrap();
+        assert_eq!(state.revalidate_live_communities().await, 0);
+        admitted(addr, &open_host, &stranger, None).await;
+
+        // A kind 9031 removal ends the member's access for good: the live
+        // socket and its agent's close, and a fresh connection is refused.
+        let mut owner_closed = admitted(addr, &closed_host, &owner, None).await;
+        let removal = nostr::EventBuilder::new(
+            nostr::Kind::Custom(buzz_core::kind::RELAY_ADMIN_REMOVE_MEMBER as u16),
+            "",
+        )
+        .tags(vec![nostr::Tag::public_key(member.public_key())])
+        .sign_with_keys(&owner)
+        .unwrap();
+        owner_closed
+            .send(Message::Text(
+                serde_json::json!(["EVENT", removal]).to_string().into(),
+            ))
+            .await
+            .unwrap();
+        let Some(Message::Text(ok)) = frame(&mut owner_closed).await else {
+            panic!("removal reply")
+        };
+        let ok: serde_json::Value = serde_json::from_str(&ok).unwrap();
+        assert_eq!(ok[2], true, "{ok}");
+        dropped(&mut member_socket).await;
+        dropped(&mut member_agent_socket).await;
+        refused(addr, &closed_host, &member).await;
+
+        server.abort();
+    }
+}

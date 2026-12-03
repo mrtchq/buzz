@@ -220,7 +220,8 @@ async fn failed_preconditions_leave_free_policy_and_no_receipt() {
         CommunityAuthPolicy {
             community_id: request.community_id,
             requires_nip_fi: false,
-            policy_generation: 0
+            policy_generation: 0,
+            require_relay_membership: false,
         }
     );
     assert!(db
@@ -489,6 +490,7 @@ async fn migration_schema_expansion_preserves_existing_optional_rows_with_and_wi
                 community_id: *community.as_uuid(),
                 requires_nip_fi: false,
                 policy_generation: 0,
+                require_relay_membership: false,
             })
         );
     }
@@ -573,7 +575,8 @@ async fn host_policy_tracks_primary_requirement_and_serving_lifecycle() {
         Some(CommunityAuthPolicy {
             community_id: request.community_id,
             requires_nip_fi: false,
-            policy_generation: 0
+            policy_generation: 0,
+            require_relay_membership: false,
         })
     );
     let upgraded = accepted(&db, &request).await;
@@ -582,7 +585,8 @@ async fn host_policy_tracks_primary_requirement_and_serving_lifecycle() {
         Some(CommunityAuthPolicy {
             community_id: request.community_id,
             requires_nip_fi: true,
-            policy_generation: upgraded.policy_generation
+            policy_generation: upgraded.policy_generation,
+            require_relay_membership: false,
         })
     );
     assert!(db
