@@ -227,6 +227,9 @@ mod postgres_tests {
             .set_community_require_relay_membership(*open.id.as_uuid(), false)
             .await
             .unwrap();
+        // The operator route invalidates the host lease on every flip; this
+        // direct write must do the same.
+        state.invalidate_community_host(&buzz_core::TenantContext::resolved(open.id, &open_host));
         assert_eq!(state.revalidate_live_communities().await, 0);
         admitted(addr, &open_host, &stranger, None).await;
 

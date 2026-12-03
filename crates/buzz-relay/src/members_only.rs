@@ -6,17 +6,21 @@ use buzz_core::{CommunityId, TenantContext};
 use crate::state::AppState;
 
 /// Whether `tenant`'s community admits only roster members. Reads the
-/// host-leased policy snapshot, falling back to the writer on a miss.
+/// host-leased policy snapshot, falling back to the writer when the host
+/// maps elsewhere.
 pub(crate) async fn for_tenant(state: &AppState, tenant: &TenantContext) -> Result<bool, String> {
     if state.config.require_relay_membership {
         return Ok(true);
     }
-    if let Ok(Some(policy)) = crate::nip_fi_policy::cached_lookup(state, tenant.host()).await {
-        if policy.community_id == *tenant.community().as_uuid() {
-            return Ok(policy.require_relay_membership);
+    match crate::nip_fi_policy::cached_lookup(state, tenant.host()).await {
+        Ok(Some(policy)) if policy.community_id == *tenant.community().as_uuid() => {
+            Ok(policy.require_relay_membership)
         }
+        // A rebound or unmapped host is settled by the writer; a failed or
+        // timed-out read fails closed without a second writer checkout.
+        Ok(_) => authoritative(state, tenant.community()).await,
+        Err(()) => Err("community membership policy unavailable".to_owned()),
     }
-    authoritative(state, tenant.community()).await
 }
 
 /// Writer read, never a cache. An inactive community fails closed.

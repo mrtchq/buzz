@@ -1265,6 +1265,7 @@ mod postgres_tests {
     mod creation_policy_postgres_tests;
     mod initial_policy_postgres_tests;
     mod invite_postgres_tests;
+    mod membership_policy_postgres_tests;
     use std::{
         collections::HashSet,
         sync::{Arc, Mutex},

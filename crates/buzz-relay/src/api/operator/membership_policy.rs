@@ -109,7 +109,8 @@ pub async fn set_community_membership_policy(
             if previous != policy.require_relay_membership {
                 state.invalidate_community_host(&TenantContext::resolved(community, &host));
             }
-            if policy.require_relay_membership && !previous {
+            // Unconditional when closed, so a retry after a failed sweep converges.
+            if policy.require_relay_membership {
                 state
                     .disconnect_non_members(community)
                     .await
@@ -135,10 +136,13 @@ pub async fn community_membership_policy(
     slot: AccessSlot,
     headers: HeaderMap,
     RawQuery(raw): RawQuery,
-    Query(query): Query<MembershipPolicyQuery>,
 ) -> Result<Json<Value>, Error> {
     authorize_operator_request(&state, &slot, &headers, "GET", PATH, raw.as_deref(), None).await?;
-    if normalize_candidate_host(&query.expected_host).map_err(|_| invalid())? != query.expected_host
+    let query: MembershipPolicyQuery =
+        serde_urlencoded::from_str(raw.as_deref().unwrap_or_default()).map_err(|_| invalid())?;
+    if query.community_id.is_nil()
+        || normalize_candidate_host(&query.expected_host).map_err(|_| invalid())?
+            != query.expected_host
     {
         return Err(invalid());
     }

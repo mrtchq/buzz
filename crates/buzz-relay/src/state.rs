@@ -2735,17 +2735,21 @@ impl AppState {
                 {
                     Ok(Ok(policy)) => policy,
                     Ok(Err(error)) => {
-                        metrics::counter!(
-                            "buzz_community_auth_policy_checks_total",
-                            "outcome" => "error",
-                        ).increment(1);
+                        if self.config.nip_fi.mode.evaluates() {
+                            metrics::counter!(
+                                "buzz_community_auth_policy_checks_total",
+                                "outcome" => "error",
+                            ).increment(1);
+                        }
                         return Err(error);
                     }
                     Err(_) => {
-                        metrics::counter!(
-                            "buzz_community_auth_policy_checks_total",
-                            "outcome" => "timeout",
-                        ).increment(1);
+                        if self.config.nip_fi.mode.evaluates() {
+                            metrics::counter!(
+                                "buzz_community_auth_policy_checks_total",
+                                "outcome" => "timeout",
+                            ).increment(1);
+                        }
                         tracing::warn!(%community_id, "community policy read timed out; retaining sockets until next tick");
                         return Ok(0);
                     }
