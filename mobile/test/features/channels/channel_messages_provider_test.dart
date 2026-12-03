@@ -976,6 +976,42 @@ void main() {
     });
   }
 
+  test('a retry shows what was held and batches its own replay', () async {
+    final relaySession = _RecordingRelaySessionNotifier(
+      queryResults: [
+        Future.value([_event(id: 'row', createdAt: 10), _bounds()]),
+      ],
+    )..holdEose = true;
+    final container = _buildContainer(relaySession);
+    addTearDown(container.dispose);
+    final published = <List<String>?>[];
+    container.listen(
+      channelMessagesProvider(_channelId),
+      (_, next) => published.add(next.value?.map((e) => e.id).toList()),
+    );
+    await relaySession.subscribed;
+    await _pumpEventQueue();
+    published.clear();
+
+    relaySession.emit(_event(id: 'gap', createdAt: 20));
+    await _pumpEventQueue();
+    expect(published, isEmpty, reason: 'held until EOSE');
+    relaySession.retry();
+    await _pumpEventQueue();
+    expect(published, [
+      ['row', 'gap'],
+    ], reason: 'a retry does not hide what came before it');
+
+    relaySession.emit(_event(id: 'retried-0', createdAt: 21));
+    relaySession.emit(_event(id: 'retried-1', createdAt: 22));
+    await _pumpEventQueue();
+    expect(published, hasLength(1), reason: "the retry's replay is held");
+    relaySession.eose();
+    await _pumpEventQueue();
+    expect(published.last, ['row', 'gap', 'retried-0', 'retried-1']);
+    expect(published, hasLength(2));
+  });
+
   test(
     'a summary delivered after EOSE is not overtaken by the replay',
     () async {
@@ -7616,6 +7652,7 @@ class _RecordingRelaySessionNotifier extends RelaySessionNotifier {
   bool holdEose = false;
   void Function(RelaySubscriptionStatus)? _status;
   void eose() => _status?.call(RelaySubscriptionStatus.ready);
+  void retry() => _status?.call(RelaySubscriptionStatus.retrying);
 
   @override
   Future<void Function()> subscribeWithStatus(

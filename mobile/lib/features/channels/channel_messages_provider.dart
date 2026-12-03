@@ -307,10 +307,12 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
       }
     }
 
-    void endReplay() {
-      if (!replaying) return;
+    // Not at the 500 ms fallback. A retry shows what it held, holds anew.
+    void endReplay({bool retry = false}) {
+      if (!replaying || retry && !pageSettled) return;
       replaying = false;
       drainReplay();
+      replaying = retry;
     }
 
     ChannelOpenTimer? openTimer;
@@ -354,10 +356,8 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
               if (covered.contains(event.id)) return;
               replaying ? replay.add(event) : onLive(event);
             },
-            // The replay ends at its EOSE, not at the handle's 500 ms fallback.
-            onStatusChanged: (status) {
-              if (status == RelaySubscriptionStatus.ready) endReplay();
-            },
+            onStatusChanged: (status) =>
+                endReplay(retry: status == RelaySubscriptionStatus.retrying),
             onClosed: (message) {
               if (!_isCurrentInit(initVersion) ||
                   !isRelayChannelAccessDenied(message)) {
