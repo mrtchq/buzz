@@ -162,6 +162,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
   };
 
   void _publishSummaryChange() {
+    if (_holdLivePublish) return;
     final events = _lastKnownMessages;
     if (events != null) state = AsyncData(events.toList());
   }
@@ -337,6 +338,14 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
                 replay.clear();
                 return;
               }
+              // A thread summary is fan-out, never stored or replayed, and
+              // its recounts apply in delivery order.
+              if (event.kind == EventKind.channelThreadSummary) {
+                return onLive(event);
+              }
+              // The page already shows and saves what it holds, however
+              // late the replay that repeats it.
+              if (covered.contains(event.id)) return;
               replaying ? replay.add(event) : onLive(event);
             },
             onClosed: (message) {

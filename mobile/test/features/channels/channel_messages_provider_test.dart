@@ -853,10 +853,158 @@ void main() {
     window.complete([_event(id: 'row', createdAt: 10), _bounds()]);
     live.complete();
     await _pumpEventQueue();
-    final visible = formatTimeline(
-      container.read(channelMessagesProvider(_channelId)).value!,
-    ).map((message) => message.id);
-    expect(visible, ['row']);
+    final events = container.read(channelMessagesProvider(_channelId)).value!;
+    expect(events.map((event) => event.id), containsAll(['gap', 'delete-gap']));
+    expect(formatTimeline(events).map((message) => message.id), ['row']);
+  });
+
+  test(
+    'a covered edit after the handle settles leaves the page saved',
+    () async {
+      // The handle settles at its 500 ms fallback; the replay can go on.
+      const scope = (communityId: 'late-replay', pubkey: 'viewer');
+      final store = SavedMessageStore(
+        root: () async => null,
+        diagnostics: const NoopDiagnosticReporter(),
+      );
+      final pageEdit = NostrEvent(
+        id: 'page-edit',
+        pubkey: 'alice',
+        createdAt: 15,
+        kind: EventKind.streamMessageEdit,
+        tags: const [
+          ['h', _channelId],
+          ['e', 'row'],
+        ],
+        content: 'edited',
+        sig: 'sig',
+      );
+      final relaySession = _RecordingRelaySessionNotifier(
+        queryResults: [
+          [_event(id: 'row', createdAt: 10), pageEdit, _bounds()],
+        ],
+      );
+      final container = ProviderContainer(
+        overrides: [
+          relaySessionProvider.overrideWith(() => relaySession),
+          savedMessageScopeProvider.overrideWithValue(scope),
+          savedMessageStoreProvider.overrideWithValue(store),
+        ],
+      );
+      addTearDown(container.dispose);
+      var published = 0;
+      container.listen(
+        channelMessagesProvider(_channelId),
+        (_, _) => published++,
+      );
+      await relaySession.subscribed;
+      await _pumpEventQueue();
+      final page = store.capture(scope, (channelId: _channelId, rootId: ''));
+      published = 0;
+
+      relaySession.emit(pageEdit);
+      await _pumpEventQueue();
+      expect(store.isCurrent(page), isTrue);
+      expect(published, 0);
+    },
+  );
+
+  test(
+    'a summary delivered after EOSE is not overtaken by the replay',
+    () async {
+      final live = Completer<void>();
+      final window = Completer<List<NostrEvent>>();
+      final relaySession = _RecordingRelaySessionNotifier(
+        queryResults: [window.future],
+        liveReady: live.future,
+      );
+      final container = _buildContainer(relaySession);
+      addTearDown(container.dispose);
+      container.listen(channelMessagesProvider(_channelId), (_, _) {});
+      await relaySession.subscribed;
+      final notifier = container.read(
+        channelMessagesProvider(_channelId).notifier,
+      );
+
+      // Same second: the later delivery is the newer recount.
+      relaySession.emit(_summary(rootId: threadIdRoot, replyCount: 1));
+      live.complete();
+      await _pumpEventQueue();
+      relaySession.emit(_summary(rootId: threadIdRoot, replyCount: 2));
+      window.complete([_event(id: threadIdRoot, createdAt: 10), _bounds()]);
+      await _pumpEventQueue();
+      expect(notifier.threadSummaries[threadIdRoot]?.replyCount, 2);
+    },
+  );
+
+  test('an uncovered replayed deletion publishes once with the rest', () async {
+    final live = Completer<void>();
+    final relaySession = _RecordingRelaySessionNotifier(
+      queryResults: [
+        [_event(id: 'row', createdAt: 10), _bounds()],
+      ],
+      liveReady: live.future,
+    );
+    final container = _buildContainer(relaySession);
+    addTearDown(container.dispose);
+    var published = 0;
+    container.listen(
+      channelMessagesProvider(_channelId),
+      (_, _) => published++,
+    );
+    await relaySession.subscribed;
+    await _pumpEventQueue();
+    published = 0;
+
+    for (var i = 0; i < 3; i++) {
+      relaySession.emit(
+        NostrEvent(
+          id: 'delete-$i',
+          pubkey: 'alice',
+          createdAt: 20 + i,
+          kind: EventKind.deletion,
+          tags: [
+            ['h', _channelId],
+            ['e', 'off-page-$i'],
+          ],
+          content: '',
+          sig: 'sig',
+        ),
+      );
+    }
+    live.complete();
+    await Future<void>.delayed(Duration.zero);
+    expect(published, 1);
+  });
+
+  test('a denial after the page drops its held replay', () async {
+    final live = Completer<void>();
+    final relaySession = _RecordingRelaySessionNotifier(
+      queryResults: [
+        [_event(id: 'row', createdAt: 10), _bounds()],
+      ],
+      liveReady: live.future,
+    );
+    final container = _buildContainer(relaySession);
+    addTearDown(container.dispose);
+    final published = <AsyncValue<List<NostrEvent>>>[];
+    container.listen(
+      channelMessagesProvider(_channelId),
+      (_, next) => published.add(next),
+    );
+    await relaySession.subscribed;
+    await _pumpEventQueue();
+    expect(published.last.value?.map((event) => event.id), ['row']);
+
+    relaySession.emit(_event(id: 'row', createdAt: 10));
+    relaySession.emit(_event(id: 'gap', createdAt: 20));
+    relaySession.closeLive('restricted: not a channel member');
+    await _pumpEventQueue();
+    expect(published.last.hasError, isTrue);
+    final denied = published.length;
+    live.complete();
+    await _pumpEventQueue();
+    expect(published, hasLength(denied));
   });
 
   test('a denial during the replay publishes none of it', () async {
