@@ -254,18 +254,31 @@ mod postgres_tests {
             Some(&nip_oa(&owner, &owner_agent)),
         )
         .await;
+        // The open admission above warmed the host cache; the route itself
+        // must invalidate it and drop the live stranger, with no sweep.
         set_policy(&state, &operator, open.id, &open_host, true).await;
-        refused(addr, &open_host, &nostr::Keys::generate()).await;
         dropped(&mut stranger_open).await;
-        assert_eq!(state.revalidate_live_communities().await, 0);
+        refused(addr, &open_host, &nostr::Keys::generate()).await;
         for client in [&mut owner_open, &mut owner_agent_open] {
             alive(client).await;
         }
 
         // Reopening drops nothing and admits strangers again.
         set_policy(&state, &operator, open.id, &open_host, false).await;
+        let mut stranger_open = admitted(addr, &open_host, &stranger, None).await;
         assert_eq!(state.revalidate_live_communities().await, 0);
-        admitted(addr, &open_host, &stranger, None).await;
+
+        // Another pod's close reaches this pod only through the periodic
+        // sweep: a direct write, then revalidation, drops the stranger.
+        state
+            .db
+            .set_community_require_relay_membership(*open.id.as_uuid(), true)
+            .await
+            .unwrap();
+        alive(&mut stranger_open).await;
+        assert_eq!(state.revalidate_live_communities().await, 1);
+        dropped(&mut stranger_open).await;
+        set_policy(&state, &operator, open.id, &open_host, false).await;
 
         // A kind 9031 removal ends the member's access for good: the live
         // socket and its agent's close, and a fresh connection is refused.
