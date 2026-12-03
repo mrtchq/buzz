@@ -307,6 +307,12 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
       }
     }
 
+    void endReplay() {
+      if (!replaying) return;
+      replaying = false;
+      drainReplay();
+    }
+
     ChannelOpenTimer? openTimer;
     final refusal = ChannelOpenTimer.refusal(ref, loaded: _hasLoadedHistory);
     _openRefusal = refusal;
@@ -324,7 +330,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
       // the live replay reaches back to it.
       Future<void> attachLive() async {
         try {
-          final unsubscribe = await session.subscribe(
+          final unsubscribe = await session.subscribeWithStatus(
             NostrFilter(
               kinds: _channelLiveEventKinds,
               tags: {
@@ -348,10 +354,14 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
               if (covered.contains(event.id)) return;
               replaying ? replay.add(event) : onLive(event);
             },
+            // The replay ends at its EOSE, not at the handle's 500 ms fallback.
+            onStatusChanged: (status) {
+              if (status == RelaySubscriptionStatus.ready) endReplay();
+            },
             onClosed: (message) {
               if (!_isCurrentInit(initVersion) ||
                   !isRelayChannelAccessDenied(message)) {
-                return;
+                return endReplay();
               }
               if (isRelayChannelSubscriptionRevoked(message)) {
                 // Auto-archive also closes live delivery. Retire this read
@@ -376,13 +386,11 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
           }
           _unsubscribe = unsubscribe;
         } catch (error) {
+          endReplay();
           if (!_isCurrentInit(initVersion)) return;
           debugPrint(
             '[ChannelMessagesNotifier] live subscription failed for $channelId: $error',
           );
-        } finally {
-          replaying = false;
-          drainReplay();
         }
       }
 
