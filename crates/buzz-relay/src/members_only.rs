@@ -35,6 +35,6 @@ pub(crate) async fn authoritative(
         .db
         .community_auth_policy(community)
         .await
-        .map(|policy| policy.is_none_or(|policy| policy.require_relay_membership))
+        .map(|policy| policy.is_some_and(|policy| policy.require_relay_membership))
         .map_err(|e| format!("community membership policy read failed: {e}"))
 }

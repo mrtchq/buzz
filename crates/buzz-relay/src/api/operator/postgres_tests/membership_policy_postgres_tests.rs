@@ -20,8 +20,9 @@ mod postgres_tests {
         let mut state = operator_test_state(std::slice::from_ref(&operator))
             .await
             .unwrap();
-        Arc::make_mut(&mut Arc::get_mut(&mut state).unwrap().config).require_relay_membership =
-            false;
+        let config = Arc::make_mut(&mut Arc::get_mut(&mut state).unwrap().config);
+        config.require_relay_membership = false;
+        config.relay_private_key = None;
         let host = format!("members-{}.example", Uuid::new_v4().simple());
         assert_eq!(
             provision_community(state.clone(), &operator, &host, &owner)
@@ -126,6 +127,7 @@ mod postgres_tests {
         let mut state = operator_test_state(std::slice::from_ref(&operator))
             .await
             .unwrap();
+        Arc::make_mut(&mut Arc::get_mut(&mut state).unwrap().config).relay_private_key = None;
         let create = |host: &str, create_only: bool| {
             serde_json::json!({
                 "host": host, "initial_owner_pubkey": owner.public_key().to_hex(),
