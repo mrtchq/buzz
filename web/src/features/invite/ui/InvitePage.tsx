@@ -244,7 +244,7 @@ export function InvitePage({ code }: { code: string }) {
                 <a
                   href={`buzz://join?relay=${encodeURIComponent(relay)}&code=${encodeURIComponent(code)}`}
                 >
-                  Accept invite in Buzz
+                  Accept invite in Skillborn
                 </a>
               </Button>
             ) : (
@@ -257,7 +257,7 @@ export function InvitePage({ code }: { code: string }) {
                 disabled={disabled}
                 onClick={openInvite}
               >
-                Accept invite in Buzz
+                Accept invite in Skillborn
               </Button>
             )}
             {browserJoinError ? (
@@ -283,7 +283,7 @@ export function InvitePage({ code }: { code: string }) {
               setShowMacChoice(true);
             }}
           >
-            Download Buzz
+            Download the app
           </a>
         </p>
       </div>
@@ -305,7 +305,7 @@ export function InvitePage({ code }: { code: string }) {
                   Which Mac do you have?
                 </h2>
                 <p className="mt-2 text-sm text-black/60">
-                  Buzz for Mac requires Apple Silicon. Intel Macs are not
+                  The Mac app requires Apple Silicon. Intel Macs are not
                   supported.
                 </p>
               </div>

@@ -342,7 +342,7 @@ impl RelayInfo {
             supported_nips,
             supported_extensions: Some(supported_extensions),
             push: None,
-            software: "https://github.com/block/buzz".to_string(),
+            software: "https://github.com/mrtchq/buzz".to_string(),
             version: env!("CARGO_PKG_VERSION").to_string(),
             source_sha: advertised_source_sha(crate::build_info::source_sha()),
             limitation: Some(relay_limitation(max_message_length, advertise_fi)),
@@ -768,7 +768,7 @@ mod tests {
             None,
             None,
         );
-        assert_eq!(info.software, "https://github.com/block/buzz");
+        assert_eq!(info.software, "https://github.com/mrtchq/buzz");
     }
 
     #[test]
