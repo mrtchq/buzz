@@ -315,6 +315,7 @@ mod postgres_tests {
             .await
             .unwrap());
         let archived = buzz_core::tenant::TenantContext::resolved(closed.id, closed_host.as_str());
+        state.invalidate_community_host(&archived);
         assert!(crate::members_only::for_tenant(&state, &archived)
             .await
             .unwrap());
