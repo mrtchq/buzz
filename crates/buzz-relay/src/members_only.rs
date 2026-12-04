@@ -23,9 +23,8 @@ pub(crate) async fn for_tenant(state: &AppState, tenant: &TenantContext) -> Resu
     }
 }
 
-/// Writer read, never a cache. A community without an active row reads as
-/// open, as before this setting: tenant binding refuses inactive hosts and
-/// revalidation drops their sockets.
+/// Writer read, never a cache. An inactive community fails closed; a missing
+/// row stays open, as before this setting.
 pub(crate) async fn authoritative(
     state: &AppState,
     community: CommunityId,
@@ -35,8 +34,7 @@ pub(crate) async fn authoritative(
     }
     state
         .db
-        .community_auth_policy(community)
+        .community_requires_relay_membership(community)
         .await
-        .map(|policy| policy.is_some_and(|policy| policy.require_relay_membership))
         .map_err(|e| format!("community membership policy read failed: {e}"))
 }

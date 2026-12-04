@@ -261,6 +261,28 @@ impl Db {
             .await?)
     }
 
+    /// Whether a community admits only relay members, read from the writer.
+    /// An inactive community counts as closed; a missing row counts as open.
+    #[datastore_span(name = "community_requires_relay_membership", system = "postgresql")]
+    pub async fn community_requires_relay_membership(
+        &self,
+        community: CommunityId,
+    ) -> Result<bool> {
+        let mut connection = crate::observability::acquire_writer(
+            &self.pool,
+            crate::observability::WriterOperation::Authorization,
+        )
+        .await?;
+        Ok(sqlx::query_scalar(
+            "SELECT require_relay_membership OR archived_at IS NOT NULL
+            OR deleted_at IS NOT NULL OR deletion_state <> 'active' FROM communities WHERE id = $1",
+        )
+        .bind(community.as_uuid())
+        .fetch_optional(&mut *connection)
+        .await?
+        .unwrap_or(false))
+    }
+
     /// Read current active-community policy from the writer, never a replica.
     #[datastore_span(name = "community_auth_policy", system = "postgresql")]
     pub async fn community_auth_policy(

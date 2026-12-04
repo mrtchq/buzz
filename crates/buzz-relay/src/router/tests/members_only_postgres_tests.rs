@@ -305,6 +305,20 @@ mod postgres_tests {
         dropped(&mut member_agent_socket).await;
         refused(addr, &closed_host, &member).await;
 
+        // An archived closed community stays closed; a missing row stays open.
+        sqlx::query("UPDATE communities SET archived_at = now() WHERE id = $1")
+            .bind(closed.id.as_uuid())
+            .execute(state.db.pool())
+            .await
+            .unwrap();
+        assert!(crate::members_only::authoritative(&state, closed.id)
+            .await
+            .unwrap());
+        let missing = buzz_core::tenant::CommunityId::from_uuid(uuid::Uuid::new_v4());
+        assert!(!crate::members_only::authoritative(&state, missing)
+            .await
+            .unwrap());
+
         server.abort();
     }
 }
