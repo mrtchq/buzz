@@ -1,4 +1,4 @@
-import buzzMark from "@/assets/invite/mark.svg";
+import buzzMark from "@/assets/invite/mark.png";
 import { BeeField } from "@/features/invite/ui/BeeField";
 import "@/features/invite/ui/invite-page.css";
 import { openLinkFromUrl } from "@/features/open/open-link";
