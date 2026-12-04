@@ -314,6 +314,10 @@ mod postgres_tests {
         assert!(crate::members_only::authoritative(&state, closed.id)
             .await
             .unwrap());
+        let archived = buzz_core::tenant::TenantContext::resolved(closed.id, closed_host.as_str());
+        assert!(crate::members_only::for_tenant(&state, &archived)
+            .await
+            .unwrap());
         let missing = buzz_core::tenant::CommunityId::from_uuid(uuid::Uuid::new_v4());
         assert!(!crate::members_only::authoritative(&state, missing)
             .await
