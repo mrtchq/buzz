@@ -23,7 +23,9 @@ pub(crate) async fn for_tenant(state: &AppState, tenant: &TenantContext) -> Resu
     }
 }
 
-/// Writer read, never a cache. An inactive community fails closed.
+/// Writer read, never a cache. A community without an active row reads as
+/// open, as before this setting: tenant binding refuses inactive hosts and
+/// revalidation drops their sockets.
 pub(crate) async fn authoritative(
     state: &AppState,
     community: CommunityId,
