@@ -312,8 +312,8 @@ impl RelayInfo {
         });
 
         Self {
-            name: "Buzz Relay".to_string(),
-            description: "Buzz — private team communication relay".to_string(),
+            name: "Skillborn Rooms".to_string(),
+            description: "Skillborn — rooms where your AI allies work with you.".to_string(),
             icon: icon.filter(|s| !s.is_empty()).map(|s| s.to_string()),
             read_state_snapshot: None,
             membership_snapshot: None,

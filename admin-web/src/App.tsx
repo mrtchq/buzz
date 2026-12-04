@@ -102,7 +102,7 @@ function Reports({ authMode }: { authMode: AuthMode }) {
     <Page
       eyebrow="Moderation"
       title="Open reports"
-      description="Review reports across every Buzz community."
+      description="Review reports across every Skillborn community."
     >
       <StateView resource={resource}>
         {(reports) =>
@@ -245,7 +245,7 @@ function FeedbackList({ authMode }: { authMode: AuthMode }) {
     <Page
       eyebrow="Product"
       title="Feedback"
-      description="Recent product feedback from across Buzz."
+      description="Recent product feedback from across Skillborn."
     >
       <StateView resource={resource}>
         {(items) => {

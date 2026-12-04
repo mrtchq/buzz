@@ -1,5 +1,4 @@
-import { BeeField } from "./BeeField";
-import buzzMark from "@/assets/invite/mark.svg";
+import buzzMark from "@/assets/invite/mark.png";
 import "./invite-page.css";
 import { InviteCommunity } from "./InviteCommunity";
 import { claimInviteInBrowser } from "@/features/invite/invite-api";
@@ -195,12 +194,11 @@ export function InvitePage({ code }: { code: string }) {
 
   return (
     <div className="invite-page">
-      <BeeField count={24} sizeScale={0.75} zIndex={-1} />
-      <img className="invite-mark" src={buzzMark} alt="Buzz" />
+      <img className="invite-mark" src={buzzMark} alt="Skillborn Rooms" />
       <div className="invite-stack">
         <div className="invite-card">
           <h1>You're invited</h1>
-          <p className="invite-intro">Join your community on Buzz.</p>
+          <p className="invite-intro">Join your community on Skillborn Rooms.</p>
           <InviteCommunity relay={relay} host={host} />
 
           <div
